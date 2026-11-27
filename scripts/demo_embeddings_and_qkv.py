@@ -24,3 +24,17 @@ q = split_heads(q, num_heads=2)
 k = split_heads(k, num_heads=2)
 v = split_heads(v, num_heads=2)
 print("Q, K, V после разделения:", q.shape, k.shape, v.shape)
+
+head_dim = q.shape[-1]
+raw_scores = q @ k.transpose(-2, -1)
+scores = raw_scores / head_dim**0.5
+seq_len = scores.shape[-1]
+mask = torch.ones((seq_len, seq_len), dtype=torch.bool, device=scores.device).triu(diagonal=1)
+masked_scores = scores.masked_fill(mask, float("-inf"))
+weights = torch.softmax(masked_scores, dim=-1)
+print(masked_scores[0, 0])
+print("Веса второго запроса первой головы:", weights[0, 0, 1, :])
+print("Суммы весов по ключам:", weights.sum(dim=-1))
+
+print("Форма scores:", scores.shape)
+print("Первая голова, запрос второго токена и ключ первого:", scores[0, 0, 1, 0].item())
