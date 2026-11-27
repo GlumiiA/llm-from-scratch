@@ -32,9 +32,11 @@ seq_len = scores.shape[-1]
 mask = torch.ones((seq_len, seq_len), dtype=torch.bool, device=scores.device).triu(diagonal=1)
 masked_scores = scores.masked_fill(mask, float("-inf"))
 weights = torch.softmax(masked_scores, dim=-1)
+context = weights @ v
 print(masked_scores[0, 0])
 print("Веса второго запроса первой головы:", weights[0, 0, 1, :])
 print("Суммы весов по ключам:", weights.sum(dim=-1))
+print("Контекст первого запроса совпадает с v:", torch.allclose(context[0, 0, 0], v[0, 0, 0]))
 
 print("Форма scores:", scores.shape)
 print("Первая голова, запрос второго токена и ключ первого:", scores[0, 0, 1, 0].item())
