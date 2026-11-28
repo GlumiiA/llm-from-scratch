@@ -2,7 +2,7 @@ from pathlib import Path
 
 import torch
 from torch import nn
-from mini_llm.attention import QKVProjections, split_heads
+from mini_llm.attention import QKVProjections, merge_heads, split_heads
 from mini_llm.tokenizer import BPETokenizer
 
 bpe = BPETokenizer.load(Path("runs/tinystories/tokenizer.json"))
@@ -33,10 +33,13 @@ mask = torch.ones((seq_len, seq_len), dtype=torch.bool, device=scores.device).tr
 masked_scores = scores.masked_fill(mask, float("-inf"))
 weights = torch.softmax(masked_scores, dim=-1)
 context = weights @ v
+merged_context = merge_heads(context)
 print(masked_scores[0, 0])
 print("Веса второго запроса первой головы:", weights[0, 0, 1, :])
 print("Суммы весов по ключам:", weights.sum(dim=-1))
 print("Контекст первого запроса совпадает с v:", torch.allclose(context[0, 0, 0], v[0, 0, 0]))
+print("Форма контекста после объединения голов:", merged_context.shape)
+print("Разделение и объединение восстанавливают x:", torch.equal(merge_heads(split_heads(x, 2)), x))
 
 print("Форма scores:", scores.shape)
 print("Первая голова, запрос второго токена и ключ первого:", scores[0, 0, 1, 0].item())

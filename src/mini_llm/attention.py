@@ -22,3 +22,9 @@ def split_heads(tensor, num_heads):
     head_dim = embedding_dim // num_heads
     by_token = tensor.reshape(batch_size, seq_len, num_heads, head_dim)
     return by_token.transpose(1, 2)
+
+
+def merge_heads(context):
+    batch_size, num_heads, seq_len, head_dim = context.shape
+    by_token = context.transpose(1, 2)
+    return by_token.reshape(batch_size, seq_len, num_heads * head_dim)
