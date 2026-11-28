@@ -28,3 +28,11 @@ def merge_heads(context):
     batch_size, num_heads, seq_len, head_dim = context.shape
     by_token = context.transpose(1, 2)
     return by_token.reshape(batch_size, seq_len, num_heads * head_dim)
+
+
+class CausalSelfAttention(nn.Module):
+    def __init__(self, embedding_dim, num_heads):
+        super().__init__()
+        self.num_heads = num_heads
+        self.projections = QKVProjections(embedding_dim)
+        self.output_projection = nn.Linear(embedding_dim, embedding_dim)
