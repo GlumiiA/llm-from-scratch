@@ -2,7 +2,7 @@ from pathlib import Path
 
 import torch
 from torch import nn
-from mini_llm.attention import QKVProjections, merge_heads, split_heads
+from mini_llm.attention import CausalSelfAttention, QKVProjections, merge_heads, split_heads
 from mini_llm.tokenizer import BPETokenizer
 
 bpe = BPETokenizer.load(Path("runs/tinystories/tokenizer.json"))
@@ -47,3 +47,7 @@ print("Разделение и объединение восстанавлива
 
 print("Форма scores:", scores.shape)
 print("Первая голова, запрос второго токена и ключ первого:", scores[0, 0, 1, 0].item())
+
+attention = CausalSelfAttention(embedding.embedding_dim, num_heads=2)
+y = attention(x)
+print(y.shape)

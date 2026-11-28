@@ -1,3 +1,4 @@
+import torch
 from torch import nn
 
 
@@ -36,3 +37,20 @@ class CausalSelfAttention(nn.Module):
         self.num_heads = num_heads
         self.projections = QKVProjections(embedding_dim)
         self.output_projection = nn.Linear(embedding_dim, embedding_dim)
+
+    def forward(self, x):
+        q, k, v = self.projections(x)
+        q = split_heads(q, self.num_heads)
+        k = split_heads(k, self.num_heads)
+        v = split_heads(v, self.num_heads)
+
+        head_dim = q.shape[-1]
+        raw_scores = q @ k.transpose(-2, -1)
+        scores = raw_scores / head_dim**0.5
+        seq_len = scores.shape[-1]
+        mask = torch.ones((seq_len, seq_len), dtype=torch.bool, device=scores.device).triu(diagonal=1)
+        masked_scores = scores.masked_fill(mask, float("-inf"))
+        weights = torch.softmax(masked_scores, dim=-1)
+        context = weights @ v
+
+        return self.output_projection(merge_heads(context))
