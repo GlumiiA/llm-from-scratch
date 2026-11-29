@@ -31,6 +31,25 @@ def merge_heads(context):
     return by_token.reshape(batch_size, seq_len, num_heads * head_dim)
 
 
+def apply_rope(tensor):
+    seq_len, head_dim = tensor.shape[-2:]
+    if head_dim % 2:
+        raise ValueError("Для RoPE размерность головы должна быть чётной")
+
+    angle_dtype = torch.promote_types(tensor.dtype, torch.float32)
+    positions = torch.arange(seq_len, device=tensor.device, dtype=angle_dtype)
+    pair_indices = torch.arange(head_dim // 2, device=tensor.device, dtype=angle_dtype)
+    frequencies = 10000 ** (-2 * pair_indices / head_dim)
+    angles = positions[:, None] * frequencies
+    rotation_dtype = tensor.dtype if tensor.is_floating_point() else angle_dtype
+    cos = torch.cos(angles).to(rotation_dtype)
+    sin = torch.sin(angles).to(rotation_dtype)
+
+    x = tensor[..., 0::2]
+    y = tensor[..., 1::2]
+    return torch.stack((x * cos - y * sin, x * sin + y * cos), dim=-1).flatten(-2)
+
+
 class CausalSelfAttention(nn.Module):
     def __init__(self, embedding_dim, num_heads):
         super().__init__()
@@ -44,6 +63,8 @@ class CausalSelfAttention(nn.Module):
         k = split_heads(k, self.num_heads)
         v = split_heads(v, self.num_heads)
 
+        q = apply_rope(q)
+        k = apply_rope(k)
         head_dim = q.shape[-1]
         raw_scores = q @ k.transpose(-2, -1)
         scores = raw_scores / head_dim**0.5
