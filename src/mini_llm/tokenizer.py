@@ -76,7 +76,6 @@ class BPETokenizer:
             ids = tuple(match.group().encode("utf-8"))
             while len(ids) > 1:
                 known = (pair for pair in zip(ids, ids[1:]) if pair in self._merge_ids)
-                # Меньший ID означает более раннее правило обучения.
                 best = min(known, key=self._merge_ids.__getitem__, default=None)
                 if best is None:
                     break
@@ -87,7 +86,6 @@ class BPETokenizer:
         return result
 
     def decode(self, ids: Iterable[int]) -> str:
-        """Декодировать текст, пропуская служебный EOS."""
         data = bytearray()
         for token_id in ids:
             if token_id == self.eos_id:
