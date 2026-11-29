@@ -2,7 +2,7 @@ from pathlib import Path
 
 import torch
 from torch import nn
-from mini_llm.attention import CausalSelfAttention, QKVProjections, merge_heads, split_heads
+from mini_llm.attention import CausalSelfAttention, apply_rope, merge_heads, split_heads
 from mini_llm.tokenizer import BPETokenizer
 
 bpe = BPETokenizer.load(Path("runs/tinystories/tokenizer.json"))
@@ -16,8 +16,8 @@ print(input_ids.shape, x.shape)
 print(x[0, 0])
 print(embedding.weight[ids[0]])
 
-projections = QKVProjections(embedding.embedding_dim)
-q, k, v = projections(x)
+attention = CausalSelfAttention(embedding.embedding_dim, num_heads=2)
+q, k, v = attention.projections(x)
 print("Q, K, V до разделения:", q.shape, k.shape, v.shape)
 
 q = split_heads(q, num_heads=2)
@@ -26,6 +26,8 @@ v = split_heads(v, num_heads=2)
 print("Q, K, V после разделения:", q.shape, k.shape, v.shape)
 
 head_dim = q.shape[-1]
+q = apply_rope(q)
+k = apply_rope(k)
 raw_scores = q @ k.transpose(-2, -1)
 scores = raw_scores / head_dim**0.5
 seq_len = scores.shape[-1]
@@ -34,8 +36,7 @@ masked_scores = scores.masked_fill(mask, float("-inf"))
 weights = torch.softmax(masked_scores, dim=-1)
 context = weights @ v
 merged_context = merge_heads(context)
-output_projection = nn.Linear(embedding.embedding_dim, embedding.embedding_dim)
-attn_output = output_projection(merged_context)
+attn_output = attention.output_projection(merged_context)
 print("Форма attn_output:", attn_output.shape)
 print("Форма attn_output совпадает с формой x:", attn_output.shape == x.shape)
 print(masked_scores[0, 0])
@@ -48,6 +49,6 @@ print("Разделение и объединение восстанавлива
 print("Форма scores:", scores.shape)
 print("Первая голова, запрос второго токена и ключ первого:", scores[0, 0, 1, 0].item())
 
-attention = CausalSelfAttention(embedding.embedding_dim, num_heads=2)
 y = attention(x)
+torch.testing.assert_close(y, attn_output)
 print(y.shape)
