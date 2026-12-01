@@ -101,7 +101,11 @@ class BPETokenizer:
 
     @classmethod
     def load(cls, path: Path) -> "BPETokenizer":
-        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+        return cls.from_json(Path(path).read_bytes())
+
+    @classmethod
+    def from_json(cls, data: bytes) -> "BPETokenizer":
+        payload = json.loads(data)
         if payload["version"] != 1:
             raise ValueError("Неизвестная версия формата токенизатора")
         return cls(tuple(pair) for pair in payload["merges"])

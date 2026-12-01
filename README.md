@@ -127,3 +127,162 @@ PYTHONPATH=src .venv/bin/python scripts/demo_embeddings_and_qkv.py
 `torch.testing.assert_close`. Форма результата — `torch.Size([1, 4, 8])`.
 Численные значения весов внимания зависят
 от случайной инициализации параметров.
+
+## Этап 4. Предобучение на TinyStories
+
+Для этого прогона использованы английские TinyStories-train.txt и TinyStories-valid.txt
+из [репозитория авторов](https://huggingface.co/datasets/roneneldan/TinyStories/tree/f54c09fd23315a6f9c86f9dc80f725de7d8f9c64).
+Команды запускаются из корня проекта в Python 3.12 с PyTorch 2.15.0.
+Словарь этапа 2 содержит 512 токенов. SHA-256 его JSON равен
+`4b07ea8a22c812e2d4b9de1a7947947c09343e639529d59cfc0f725fa9379c51`.
+
+### Подготовка данных
+
+```bash
+export PYTHONPATH=src
+base=https://huggingface.co/datasets/roneneldan/TinyStories/resolve/f54c09fd23315a6f9c86f9dc80f725de7d8f9c64
+mkdir -p data/raw
+curl -fLsS --range 0-4194303 --max-filesize 4194304 "$base/TinyStories-train.txt" -o data/raw/train.prefix
+curl -fLsS --range 0-131071 --max-filesize 131072 "$base/TinyStories-valid.txt" -o data/raw/valid.prefix
+.venv/bin/python scripts/pretrain.py prepare
+```
+
+Команда сохраняет отдельные потоки ID для train и validation. Каждая полная история
+заканчивается одним EOS (256). Оборванный хвост диапазона байтов отбрасывается.
+Получилось 4 948 историй и 1 816 059 токенов в train, 182 истории и 52 948 токенов
+в validation. Батчи идут последовательно. После последнего полного батча курсор
+возвращается в начало потока. Номер шага определяет следующий батч при возобновлении.
+
+Если словарь этапа 2 отсутствует, его точную копию для команды `prepare`
+можно извлечь из загруженного чекпойнта:
+
+```bash
+.venv/bin/python -c 'from pathlib import Path; import torch; p = Path("runs/tinystories/english.pt"); p.with_name("tokenizer.json").write_bytes(torch.load(p, map_location="cpu", weights_only=True)["tokenizer_json"])'
+```
+
+### Отладка на одном батче
+
+```bash
+PYTHONPATH=src .venv/bin/python scripts/pretrain.py debug
+```
+
+Быстрая конфигурация, один батч из 16 токенов, 300 шагов AdamW, seed 42.
+Cross-entropy на том же батче снизилась с 6.23253 до 0.00369.
+Первый токен `One` вышел из окна, а последний токен `oom` дополнил слово `room`.
+В коде также проверяется точное равенство ID `x[:, 1:]` и `y[:, :-1]`.
+
+```text
+x = 'One day, a little girl named Lily found a needle in her r'
+y = ' day, a little girl named Lily found a needle in her room'
+```
+
+### Обучение на корпусе
+
+Целевая конфигурация содержит 10 844 160 уникальных параметров. На Apple MPS
+скорость составила 14 116 токенов/с на четырёх шагах после двух шагов прогрева.
+Батч содержит четыре последовательности по 256 токенов. AdamW использует
+learning rate 0.0007, weight decay 0.01 и отсечение нормы градиента на 1.0.
+Начальное стандартное отклонение общей матрицы эмбеддингов и выходной проекции равно 0.02.
+
+Для повторного прогона команды ниже используют отдельный файл. На машине с CPU
+можно подставить `cpu` вместо `mps`. Аргумент `--tokens` задаёт суммарный бюджет
+обновлений в токенах, включая уже выполненные шаги.
+
+```bash
+export PYTHONPATH=src
+ckpt=runs/tinystories/reproduction.pt
+.venv/bin/python scripts/pretrain.py --device mps benchmark
+.venv/bin/python scripts/pretrain.py --device mps train --tokens 262144 --save-every 256 --checkpoint "$ckpt"
+.venv/bin/python scripts/pretrain.py --device mps train --resume --tokens 1572864 --save-every 256 --checkpoint "$ckpt"
+.venv/bin/python -m unittest discover -s tests -v
+```
+
+Чекпойнт содержит веса, состояние AdamW, номер шага, счётчик токенов и бюджет,
+конфигурацию, размер батча, результаты оценки, точные байты JSON токенизатора
+и SHA-256 словаря и исходных фрагментов корпуса. Запись атомарная.
+При возобновлении проверяются отпечатки данных и размер батча.
+Train и validation loss — средняя cross-entropy на первых восьми батчах
+соответствующего потока (8 192 целевых токена на split) в режиме eval.
+
+| Точка измерения | Шаг | Обработано токенов | Train loss | Validation loss |
+|---|---:|---:|---:|---:|
+| Перед загрузкой в новом процессе | 256 | 262 144 | 3.84533 | 3.76262 |
+| Чекпойнт исходного прогона | 1 536 | 1 572 864 | 2.57586 | 2.42383 |
+| После всех полных батчей первого прохода | 1 773 | 1 815 552 | 2.50415 | 2.37778 |
+
+Бюджет 1 572 864 токена выполнен за один неполный проход по подготовленному
+train. Файл результата — `runs/tinystories/english.pt` (130 256 559 байт),
+SHA-256 `03225c7aa64b64a2ec2a34e9a3f9afc293ef6891711c5cf8b0737a94ef77d8e0`.
+
+Продолжение с шага 1 536 использовало ещё 237 полных батчей (242 688 целевых
+токенов). В конце подготовленного train осталось 506 целей для неполного батча.
+Результат сохранён в `runs/tinystories/english-step1773.pt`, SHA-256
+`beac42290aa4236bd9f365bc114d81688b5df6efeb88708f6132cd160900a9ee`.
+Для воспроизведения продолжения на копии исходного чекпойнта:
+
+```bash
+export PYTHONPATH=src
+ckpt=runs/tinystories/reproduction-step1773.pt
+cp -n runs/tinystories/english.pt "$ckpt"
+.venv/bin/python scripts/pretrain.py --device mps train --checkpoint "$ckpt" --resume --tokens 1815552 --save-every 256
+.venv/bin/python scripts/pretrain.py generate --checkpoint "$ckpt"
+```
+
+### Генерация из сохранённого чекпойнта
+
+```bash
+PYTHONPATH=src .venv/bin/python scripts/pretrain.py generate --checkpoint runs/tinystories/english.pt
+```
+
+Команда запускает на CPU три фиксированных начала с seed 42, температурой 0.7
+и лимитом 48 новых токенов. Параметр `--prompt` можно повторять. При температуре
+0 выбирается наиболее вероятный токен. Каждый шаг заново обрабатывает весь
+префикс, включая сгенерированные токены. Остановка происходит по EOS или лимиту.
+Префикс для каждого вызова должен помещаться в контекст модели. Словарь
+загружается из чекпойнта, поэтому для генерации достаточно кода проекта и файла весов.
+
+Фрагменты фактических продолжений (до первого перевода строки):
+
+| Начало | Продолжение |
+|---|---|
+| Once upon a time | , Mammy and Pandy. The childre were so yarge and carefully. |
+| One day, Lily | and his mom said, "Yes, Mommy. It was a beautiful," her mom said Mabby. |
+| The little dog | was delvoious, sounding a long time, and said yes. |
+
+### Продолжение на новых историях
+
+После шага 1 773 train расширен до первых 12 МиБ той же ревизии TinyStories.
+Получилось 13 917 полных историй и 5 440 823 токена. При первом возобновлении
+с расширенным train аргумент `--previous-data` указывает на прежние подготовленные
+данные. Скрипт проверяет отпечатки из чекпойнта, все 1 816 059 ID прежнего
+префикса, словарь и validation. Следующий батч обрабатывает сначала 506
+оставшихся целей прежнего фрагмента, затем цели из добавленной части.
+Суммарный бюджет выбран равным 4 194 304 целевым токенам.
+
+```bash
+export PYTHONPATH=src
+base=https://huggingface.co/datasets/roneneldan/TinyStories/resolve/f54c09fd23315a6f9c86f9dc80f725de7d8f9c64
+curl -fLsS --range 4194304-12582911 --max-filesize 8388608 "$base/TinyStories-train.txt?part=4to12" -o data/raw/train-4to12.part
+cat data/raw/train.prefix data/raw/train-4to12.part > data/raw/train-12m.prefix
+packed=runs/tinystories/packed-12m.pt
+ckpt=runs/tinystories/reproduction-step4096.pt
+.venv/bin/python scripts/pretrain.py --data "$packed" prepare --train data/raw/train-12m.prefix
+cp -n runs/tinystories/english-step1773.pt "$ckpt"
+.venv/bin/python scripts/pretrain.py --device mps --data "$packed" train --resume --previous-data runs/tinystories/packed.pt --tokens 4194304 --save-every 512 --checkpoint "$ckpt"
+.venv/bin/python scripts/pretrain.py generate --checkpoint "$ckpt"
+```
+
+| Шаг | Обработано целей | Train (8 192) | Validation (8 192) | Validation (все 52 947) |
+|---:|---:|---:|---:|---:|
+| 1 773 | 1 815 552 | 2.50415 | 2.37778 | 2.30070 |
+| 4 096 | 4 194 304 | 2.08430 | 1.99797 | 1.94136 |
+
+Для оценки по всему подготовленному validation команда `validate` использует
+каждую цель один раз и взвешивает loss по числу токенов, включая хвост потока.
+
+```bash
+PYTHONPATH=src .venv/bin/python scripts/pretrain.py --data runs/tinystories/packed-12m.pt validate --checkpoint runs/tinystories/english-step4096.pt
+```
+
+Чекпойнт `runs/tinystories/english-step4096.pt` имеет SHA-256
+`7ca1ba80b7db9e2b9e8970e4bb6e80579ec4cf591ac5269ee281f5020d2c157e`.
