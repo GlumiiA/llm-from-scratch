@@ -31,13 +31,13 @@ def merge_heads(context):
     return by_token.reshape(batch_size, seq_len, num_heads * head_dim)
 
 
-def apply_rope(tensor):
+def apply_rope(tensor, position_offset=0):
     seq_len, head_dim = tensor.shape[-2:]
     if head_dim % 2:
         raise ValueError("Для RoPE размерность головы должна быть чётной")
 
     angle_dtype = torch.promote_types(tensor.dtype, torch.float32)
-    positions = torch.arange(seq_len, device=tensor.device, dtype=angle_dtype)
+    positions = torch.arange(position_offset, position_offset + seq_len, device=tensor.device, dtype=angle_dtype)
     pair_indices = torch.arange(head_dim // 2, device=tensor.device, dtype=angle_dtype)
     frequencies = 10000 ** (-2 * pair_indices / head_dim)
     angles = positions[:, None] * frequencies
@@ -57,21 +57,28 @@ class CausalSelfAttention(nn.Module):
         self.projections = QKVProjections(embedding_dim)
         self.output_projection = nn.Linear(embedding_dim, embedding_dim)
 
-    def forward(self, x):
+    def forward(self, x, *, past_key_value=None, use_cache=False):
         q, k, v = self.projections(x)
         q = split_heads(q, self.num_heads)
         k = split_heads(k, self.num_heads)
         v = split_heads(v, self.num_heads)
 
-        q = apply_rope(q)
-        k = apply_rope(k)
+        past_len = 0 if past_key_value is None else past_key_value[0].size(-2)
+        q = apply_rope(q, past_len)
+        k = apply_rope(k, past_len)
+        if past_key_value is not None:
+            past_k, past_v = past_key_value
+            k = torch.cat((past_k, k), dim=-2)
+            v = torch.cat((past_v, v), dim=-2)
         head_dim = q.shape[-1]
         raw_scores = q @ k.transpose(-2, -1)
         scores = raw_scores / head_dim**0.5
-        seq_len = scores.shape[-1]
-        mask = torch.ones((seq_len, seq_len), dtype=torch.bool, device=scores.device).triu(diagonal=1)
-        masked_scores = scores.masked_fill(mask, float("-inf"))
-        weights = torch.softmax(masked_scores, dim=-1)
+        if q.size(-2) > 1:
+            # Query i may attend to keys up to and including past_len + i.
+            mask = torch.ones(scores.shape[-2:], dtype=torch.bool, device=scores.device)
+            scores = scores.masked_fill(mask.triu(diagonal=past_len + 1), float("-inf"))
+        weights = torch.softmax(scores, dim=-1)
         context = weights @ v
 
-        return self.output_projection(merge_heads(context))
+        output = self.output_projection(merge_heads(context))
+        return (output, (k, v)) if use_cache else output

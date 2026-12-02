@@ -155,6 +155,7 @@ def main():
     sampling.add_argument("--prompt", action="append")
     sampling.add_argument("--max-new-tokens", type=int, default=48)
     sampling.add_argument("--temperature", type=float, default=0.7)
+    sampling.add_argument("--kv-cache", action="store_true", help="reuse rotated keys and values from the prefix")
     args = parser.parse_args()
     torch.manual_seed(args.seed)
     if args.device == "cpu":
@@ -165,7 +166,8 @@ def main():
         state = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
         model, tokenizer = restore_model(state, args.device)
         for prompt in args.prompt or PROMPTS:
-            suffix = generate(model, tokenizer, prompt, args.max_new_tokens, args.temperature, args.device)
+            suffix = generate(model, tokenizer, prompt, args.max_new_tokens, args.temperature, args.device,
+                              use_cache=args.kv_cache)
             print(f"{prompt!r} -> {suffix!r}")
     else:
         data = torch.load(args.data, map_location="cpu", weights_only=True)

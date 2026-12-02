@@ -100,7 +100,7 @@ def restore_model(state, device):
 
 
 @torch.inference_mode()
-def generate(model, tokenizer, prompt, limit, temperature, device):
+def generate(model, tokenizer, prompt, limit, temperature, device, *, use_cache=False):
     model.eval()
     ids = tokenizer.encode(prompt)
     if not ids or limit < 0 or temperature < 0:
@@ -108,9 +108,14 @@ def generate(model, tokenizer, prompt, limit, temperature, device):
     if len(ids) + max(limit - 1, 0) > model.context_length:
         raise ValueError("The requested full prefix would exceed the model context")
     continuation = []
+    cache = None
     for _ in range(limit):
-        x = torch.tensor([ids], device=device)
-        logits = model(x)[0, -1]
+        x = torch.tensor([ids if cache is None else ids[-1:]], device=device)
+        if use_cache:
+            logits, cache = model(x, past_key_values=cache, use_cache=True)
+        else:
+            logits = model(x)
+        logits = logits[0, -1]
         if temperature == 0:
             token = logits.argmax().item()
         else:

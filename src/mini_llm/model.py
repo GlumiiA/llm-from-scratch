@@ -31,9 +31,13 @@ class TransformerBlock(nn.Module):
             nn.Linear(config.mlp_dim, dim),
         )
 
-    def forward(self, x):
-        x = x + self.attention(self.attention_norm(x))
-        return x + self.mlp(self.mlp_norm(x))
+    def forward(self, x, *, past_key_value=None, use_cache=False):
+        output = self.attention(self.attention_norm(x), past_key_value=past_key_value, use_cache=use_cache)
+        if use_cache:
+            output, key_value = output
+        x = x + output
+        x = x + self.mlp(self.mlp_norm(x))
+        return (x, key_value) if use_cache else x
 
 
 class DecoderOnlyLM(nn.Module):
@@ -46,9 +50,26 @@ class DecoderOnlyLM(nn.Module):
         self.lm_head = nn.Linear(config.embedding_dim, vocab_size, bias=False)
         self.lm_head.weight = self.embedding.weight
 
-    def forward(self, input_ids):
-        if input_ids.size(1) > self.context_length:
+    def forward(self, input_ids, *, past_key_values=None, use_cache=False):
+        """With use_cache, return the new logits and one (rotated K, V) pair per layer."""
+        past_len = 0
+        if past_key_values is not None:
+            if not use_cache or len(past_key_values) != len(self.blocks):
+                raise ValueError("Для кеширования нужна одна пара K/V на каждый блок")
+            past_len = past_key_values[0][0].size(-2)
+            for k, v in past_key_values:
+                if k.shape != v.shape or k.size(0) != input_ids.size(0) or k.size(-2) != past_len:
+                    raise ValueError("Несовместимые размеры KV-cache")
+        if past_len + input_ids.size(1) > self.context_length:
             raise ValueError(f"Длина последовательности превышает контекст {self.context_length}")
         x = self.embedding(input_ids)
-        x = self.blocks(x)
-        return self.lm_head(self.final_norm(x))
+        if use_cache:
+            cache = []
+            for index, block in enumerate(self.blocks):
+                past = None if past_key_values is None else past_key_values[index]
+                x, key_value = block(x, past_key_value=past, use_cache=True)
+                cache.append(key_value)
+        else:
+            x = self.blocks(x)
+        logits = self.lm_head(self.final_norm(x))
+        return (logits, tuple(cache)) if use_cache else logits
